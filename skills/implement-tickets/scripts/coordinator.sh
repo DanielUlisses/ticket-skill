@@ -211,6 +211,7 @@ if [[ -n "$short_boards" ]]; then
   if (( runner )); then
     sec+=$'\n\n'"$(cat "$SKILL_DIR/templates/runner-section.md")"
     sec="${sec//'{{LOOP}}'/"$SCRIPTS/loop.sh"}"
+    sec="${sec//'{{DIR}}'/"$DIR"}"
   fi
   tpl+=$'\n\n'"$sec"
 fi

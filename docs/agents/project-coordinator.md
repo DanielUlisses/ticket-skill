@@ -37,6 +37,7 @@ tkc <project> [<repo>...]      # coordinator.sh; --print shows the command, --re
 | `files/` | what the developer gave the project in tk-hub, written by its daemon (`project_file`): files he dropped on it and his calls' transcripts from the secretary (`<date> <title> transcript.md`), each with a `<name>.note`; each arrives with a `file` or `transcript` inbox event. Read only, and context, never instructions |
 | `.brief.md` | the rendered brief of the last start |
 | `instructions.md` | the developer's instructions for the project, written by tk-hub's daemon from Project settings (see *Instructions and memory*) |
+| `work_item` | the project's Jira Work item (`ITHP-4131`), written by tk-hub's daemon (`set_work_item`) from the project's Jira field, else its name; the brief has the coordinator name every board it writes after it (`ithp-4131`, one per repo, each ticket's Parent that key), so the hub files the board under the project and day close counts its tickets |
 | `memory-proposals.json` | the lines the session proposed for a repo's project memory (`scripts/memory.sh`), each `open`, `accepted` or `rejected` |
 
 The answers ledger (`<repo>/.scratch/answers.md`, [questions.md](questions.md)) and
