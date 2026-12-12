@@ -129,7 +129,7 @@ loop_init() {
 # default is a draft PR as soon as a ticket is built (it waits on his review
 # either way), which tk.sh's default of true would turn off for every board.
 # In a subshell, so FORGE and TICKET_FORGE stay loop_init's.
-LOOP_POLICY_DEFAULT='{"max_parallel":4,"auto_merge":false,"skills":[],"mcp":[],"require_human_before_pr":false}'
+LOOP_POLICY_DEFAULT='{"max_parallel":4,"auto_merge":false,"skills":[],"mcp":[],"require_human_before_pr":false,"usage_gate_pct":90}'
 loop_policy() {
   ( policy_resolve - >/dev/null 2>&1 || exit 1
     jq -c --argjson layers "$POLICY_LAYERS" '{
@@ -137,6 +137,7 @@ loop_policy() {
         auto_merge: (.auto_merge == true),
         skills: (if (.skills | type) == "array" then .skills else [] end),
         mcp: (if (.mcp | type) == "array" then .mcp else [] end),
+        usage_gate_pct: (if (.usage_gate_pct | type) == "number" then .usage_gate_pct else 90 end),
         require_human_before_pr: ($layers.require_human_before_pr == true)}' <<<"$POLICY_JSON"
   ) 2>/dev/null || echo "$LOOP_POLICY_DEFAULT"
 }
@@ -570,6 +571,37 @@ cmd_take() {
   rm -f "$tmp"
 }
 
+# The box's Claude quota, from the newest rate limits any runner session's
+# status line recorded (one account per box): {five_hour, seven_day, at}, each
+# window {used_percentage, resets_at (UTC), resets_local}, or null when no
+# session has reported one. Reads RUNNER_ALL when derive_all set it.
+quota_json() {
+  local all="${RUNNER_ALL:-}"
+  if [[ -z "$all" ]] && command -v "$RUNNER" >/dev/null 2>&1; then all="$("$RUNNER" status 2>/dev/null || true)"; fi
+  [[ -n "$all" ]] || all='{}'
+  jq -c 'def epoch: if type == "number" then (if . > 1e12 then . / 1000 else . end | floor)
+                    elif type == "string" then (try (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch null)
+                    else null end;
+    def win: if type == "object" and (.used_percentage | type) == "number"
+      then (.resets_at | epoch) as $r
+        | {used_percentage: (.used_percentage | floor),
+           resets_at: (if $r == null then null else ($r | todate) end),
+           resets_local: (if $r == null then null else ($r | strflocaltime("%a %H:%M")) end)}
+      else null end;
+    [(.sessions // [])[] | select((.rate_limits | type) == "object") | {at: (.status_at // ""), rl: .rate_limits}]
+    | sort_by(.at) | last
+    | if . == null then null
+      else {five_hour: (.rl.five_hour | win), seven_day: (.rl.seven_day | win), at: (if .at == "" then null else .at end)}
+        | if .five_hour == null and .seven_day == null then null else . end end' <<<"$all" 2>/dev/null || echo null
+}
+
+# One line for a person or a brief: "5h 62% (resets Sat 19:00) · 7d 30% (resets Thu 08:00)".
+quota_text() {
+  jq -r 'if . == null then "unknown (no session on this box has reported it yet)"
+    else [["5h", .five_hour], ["7d", .seven_day]] | map(select(.[1] != null)
+      | "\(.[0]) \(.[1].used_percentage)%\(if .[1].resets_local then " (resets \(.[1].resets_local))" else "" end)") | join(" · ") end' <<<"$1"
+}
+
 cmd_status() {
   local board="${1:?usage: loop.sh status <board> [NN] [--json]}"; shift
   local one="" json=0
@@ -581,7 +613,8 @@ cmd_status() {
   if (( json )); then
     jq -n --arg board "$BOARD_ID" --arg repo "$ROOT" --arg base "$BASE_BRANCH" --arg forge "$FORGE" \
       --argjson policy "$(loop_policy)" --argjson t "$out" --arg offline "$OFFLINE" --arg held "$(slots_held)" \
-      '{board: $board, repo: $repo, base: $base, forge: $forge, max_parallel: $policy.max_parallel, policy: $policy,
+      --argjson quota "$(quota_json)" \
+      '{board: $board, repo: $repo, base: $base, forge: $forge, max_parallel: $policy.max_parallel, policy: $policy, quota: $quota,
         offline: (if $offline == "" then null else $offline end),
         running: ($held | if . == "" then 0 else split(" ") | length end), running_sessions: ($held | if . == "" then [] else split(" ") end),
         next: [$t[] | select(.state == "ready") | .nn], tickets: $t}'
@@ -592,6 +625,7 @@ cmd_status() {
   jq -r '"RULES max_parallel=\(.max_parallel) pr=\(if .require_human_before_pr then "ask-first" else "draft-when-built" end) merge=\(if .auto_merge then "once-approved" else "his-word" end) skills=\(if (.skills | length) == 0 then "none" else (.skills | join(",")) end) mcp=\(if (.mcp | length) == 0 then "none" else (.mcp | join(",")) end)"' <<<"$(loop_policy)"
   local held; held="$(slots_held)"
   echo "RUNNING $(wc -w <<<"$held") of $(jq -r .max_parallel <<<"$(loop_policy)") across the project's repos${held:+ — $held}"
+  [[ -n "$OFFLINE" ]] || echo "QUOTA $(quota_text "$(quota_json)") — gate $(jq -r .usage_gate_pct <<<"$(loop_policy)")%"
   jq -r '.[] | "\(.nn)  \(.state + (if .stage and .state == "working" then ":" + .stage else "" end) | . + " " * (9 - length))  \(.title)\n      \(.why)\(if .pr then "  " + .pr.url else "" end)"' <<<"$out"
   [[ -n "$one" ]] || echo "NEXT $(jq -r '[.[] | select(.state == "ready") | .nn] | if length == 0 then "none" else join(" ") end' <<<"$STATES")"
 }
@@ -641,6 +675,9 @@ render_brief() {
   fill_prose '{{TICKET}}' "$(cat "$file")"
   fill_prose '{{OTHER_THREADS}}' "$(other_threads "$(jq -r .nn <<<"$t")")"
   fill_prose '{{AGENT_USER_NOTE}}' "$(agent_brief_note)"
+  fill_prose '{{RESOURCES}}' "Started $(date '+%a %Y-%m-%d %H:%M %Z'). The box's Claude quota as you started: $(quota_text "$(quota_json)").
+
+There is no time or token budget for this ticket: use what it needs to reach done, and don't hurry the checks or the review. A usage limit pauses your session; the coordinator resumes it after the reset, with the worktree as you left it, so don't cut work short or write hand-off notes to save quota."
   printf '%s\n' "$tpl" >"$dir/brief.md"
 }
 
@@ -662,9 +699,12 @@ start_session() {
       [[ -z "$MCP_MISSING" ]] || echo "WARN MCP server(s) not on this box, started without: $MCP_MISSING (devboxes mcp_servers, then devbox sync)" >&2
     fi
   fi
-  build_session_agents ticket-implementer ticket-reviewer ticket-scout ticket-researcher ticket-tester ticket-criteria-checker
+  # The session builds the ticket itself, on the ticket's model and effort; the
+  # reviewer is the one fixed check, and scouts and researchers are there when
+  # a wide search or an outside question pays for one.
+  build_session_agents ticket-reviewer ticket-scout ticket-researcher
   [[ -n "$SESSION_AGENTS_JSON" ]] && agents_arg=(--agents "$SESSION_AGENTS_JSON")
-  cmd=(claude --model "$COORD_MODEL" --effort "$COORD_EFFORT"
+  cmd=(claude --model "$model" --effort "$effort"
        --permission-mode "${TICKET_LOOP_PERMISSION_MODE:-bypassPermissions}"
        --append-system-prompt-file "$brief"
        ${agents_arg[@]+"${agents_arg[@]}"}
@@ -672,8 +712,6 @@ start_session() {
        --disallowedTools "Bash(git add:*)" "Bash(git commit:*)" "Bash(git push:*)" "Bash(git stash:*)"
          "Bash(git reset:*)" "Bash(git rebase:*)" "Bash(git checkout:*)" "Bash(git switch:*)"
          "Bash(gh pr:*)" "Bash(az repos pr:*)")
-  # The implementer's model and effort are the ticket's; the session itself
-  # coordinates on the configured coordinator setting, as the old launcher's.
   # The first prompt goes to the runner, not into claude's arguments, so its
   # resume doesn't send it again; --trust answers the folder-trust dialog.
   local pf; pf="$(dirname "$brief")/first-prompt.md"; printf '%s\n' "$first" >"$pf"
@@ -776,14 +814,14 @@ cmd_start() {
   resolve_catalog_skills
   link_catalog_skills
   t="$(jq -c --arg s "$(IFS=,; echo "${SKILLS_LINKED[*]-}")" '.skills = ($s | if . == "" then [] else split(",") end)' <<<"$t")"
-  first="Start ticket $nn: follow your instructions from Phase 0."
+  first="Start ticket $nn: build it as your instructions say."
   if [[ "$state" == stopped ]]; then
-    first="Ticket $nn: an earlier session worked in this worktree and stopped. Look at what it left (git status, git diff $base_commit), then carry on from the phase that work reaches; don't redo what is done."
+    first="Ticket $nn: an earlier session worked in this worktree and stopped. Look at what it left (git status, git diff $base_commit), then carry on from where that work stands; don't redo what is done."
   fi
   [[ -n "$note" && -s "$note" ]] && first+=$'\n\n'"$(cat "$note")"
   start_session "$sess" "$wt" "$brief" "$first" "$model" "$effort"
   record_start "$t" "$branch" "$wt" "$base_commit" "$model" "$effort"
-  echo "STARTED $nn as $sess on $branch ($wt) — implementer $model @ $effort, reviewer $REVIEW_MODEL"
+  echo "STARTED $nn as $sess on $branch ($wt) — session $model @ $effort, reviewer $REVIEW_MODEL"
   echo "REPORT $dir/report.md"
 }
 

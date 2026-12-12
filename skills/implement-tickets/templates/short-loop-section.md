@@ -36,6 +36,8 @@ Every command below runs as `{{LOOP}} -C <repo> …`; the table leaves that part
 
 **Starting.** Start `ready` tickets yourself, in number order, while fewer than the policy's `max_parallel` ticket sessions are live across the whole project (every board, every repo): `loop.sh status` prints `RUNNING n of N` (`--json`: `running`, `max_parallel`). Every live ticket session holds a slot, `idle`, `asking` and `built` ones too, except one waiting at its prompt on an open PR. `loop.sh start` refuses past the cap (`NOT STARTED`, exit 22): wait for a slot, and pass `--over-cap "<his words>"` only when he asked for that ticket now. Never start a `blocked` or `yours` ticket, and never work around a refusal.
 
+**Quota.** `loop.sh status` prints the box's Claude quota on its `QUOTA` line (`--json`: `quota`, each window's `used_percentage` and `resets_at`) and the policy's `usage_gate_pct` beside it. Every session on the box shares that one account, so while a window is at or over the gate, start nothing new: a ticket started then stops at the limit halfway. A ticket that went `idle` or `stopped` at a usage limit needs no one: set a wake for just after the reset (`{{WAKE}} add --at <reset time> "resume <board> <NN> after the usage reset"`) and `loop.sh resume` it then. Tell him once when the gate holds work back, with the reset time.
+
 **Each board's rules.** `loop.sh status` prints them on its `RULES` line (`--json`: `policy`); he sets them per project in the hub's Project settings, which writes them to the board's policy file. Read them again before every PR and merge:
 
 | Rule | Means |

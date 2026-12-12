@@ -56,8 +56,8 @@ with no report), `stopped` (a worktree or branch, no live session), `ready`.
 ### Stages
 
 A working ticket says what it is doing. Its session writes one word to `stage` beside its report
-(`{{STAGE_FILE}}` in `templates/thread-prompt.md`, a shared copy with the agent user on) as each phase
-starts: `implementing` (recon and the implementer), `testing` (testers and criteria checkers),
+(`{{STAGE_FILE}}` in `templates/thread-prompt.md`, a shared copy with the agent user on) as it
+moves: `implementing` (building), `testing` (running the repo's checks),
 `reviewing` (`ticket-reviewer`), `fixing` (a fix round; `testing` and `reviewing` follow again). A stage
 counts while it is newer than the report: the report is saved after the last stage, so a newer report
 means the round is over, and a stage written after it is a new round (that report is the last one's, so
@@ -149,8 +149,9 @@ status` prints them as one `RULES` line, `--json` as `policy`:
 | `mcp` | `loop.sh start` loads the board's MCP servers in the thread: `--env TICKET_MCP=<names>` to the runner with the agent user on (devboxes' wrapper adds the agent's own `--mcp-config` files), else `--mcp-config` on the box user's files; one not on the box is skipped with a `WARN` |
 | `forge`, `base_branch` | as for `tk.sh` |
 
-`night_shift`, `autonomy`, `usage_gate_pct`, `fix_rounds` and `synthesis` belong to tk-hub's old
-scheduler: nothing in the short loop reads them, and the slim daemon reports them off.
+`usage_gate_pct` (default 90) is the line `status` prints the box's quota against (*Quota*, below); the
+coordinator starts nothing new at or over it. `night_shift`, `autonomy`, `fix_rounds` and `synthesis`
+belong to tk-hub's old scheduler: nothing in the short loop reads them, and the slim daemon reports them off.
 
 ## Offline boards
 
@@ -161,9 +162,30 @@ A board with an `offline` file names the box that runs it. There `loop.sh publis
 `TICKET_RUNNER` (default `devbox-run`), `TICKET_PR_REVIEWER` (the reviewer requested on the draft PR;
 GitHub refuses the PR's own author), `TICKET_PR_ASSIGNEE` (GitHub, default `@me`),
 `TICKET_LOOP_PERMISSION_MODE` (default `bypassPermissions`; commit, push, stash, reset, rebase, checkout,
-switch and gh/az PR commands stay disallowed). Models and efforts come from `config/models.env` as for
-the old loop: the session coordinates on `TICKET_COORD_*`, its implementer on the ticket's Suggested
-lines, the reviewer on `TICKET_REVIEW_*` (`_UNTESTED` for a Seams `None` ticket).
+switch and gh/az PR commands stay disallowed). The session runs on the ticket's
+Suggested model and effort (or `--model`/`--effort`) and builds the ticket itself; it gets
+`ticket-reviewer` on `TICKET_REVIEW_*` (`_UNTESTED` for a Seams `None` ticket) as its one fixed check,
+and `ticket-scout`/`ticket-researcher` to use when they pay. No implementer, tester or criteria-checker
+subagents, and no coordinator model, on the short loop (`TICKET_COORD_*` is the old loop's).
+
+### Brief: a goal, not a script
+
+The ticket brief gives the goal, what *done* means (criteria met with evidence, the repo's checks
+green, the reviewer's final pass with nothing blocking, at most two fix rounds) and the boundaries the
+hub relies on (stage word, report, questions and messages files), and leaves the how to the session.
+It also says when it started and the box's quota at that moment, and that there is no time or token
+budget: a usage limit pauses the session, and the coordinator resumes it after the reset.
+(2026-12-12, from a review against Anthropic's harness guidance: mandatory delegation to fixed
+sub-agent roles, intermediate review steps and repeated rules cost tokens without catching more.)
+
+### Quota
+
+`status` prints `QUOTA 5h 62% (resets Sat 19:00) · 7d 30% (resets Thu 08:00) — gate 90%`: the newest
+rate limits any runner session's status line recorded (devboxes' `devbox-run status`, one account per
+box), against the policy's `usage_gate_pct`; `--json` carries `quota` (`five_hour`, `seven_day`, each
+`used_percentage`, `resets_at` in UTC and `resets_local`; null when no session reported one). The
+coordinator starts nothing new while a window is at or over the gate, and resumes a ticket a limit
+stopped after the reset. `start` itself does not refuse on quota.
 
 ## Checking it
 

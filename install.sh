@@ -22,7 +22,7 @@ for DEST in "${DESTS[@]}"; do
   mkdir -p "$DEST_SKILLS" "$DEST_AGENTS"
 
   # /implement-tickets ships the board session's scripts and prompt; its launches reuse /ticket's launcher
-  for skill in ticket implement-tickets sweep-tickets validate-contracts project-manager; do
+  for skill in ticket implement-tickets sweep-tickets; do
     mkdir -p "$DEST_SKILLS/$skill"
     cp "$SRC/skills/$skill/SKILL.md" "$DEST_SKILLS/$skill/"
     for dir in scripts templates; do
@@ -41,6 +41,15 @@ for DEST in "${DESTS[@]}"; do
     rm -rf "$DEST_SKILLS/small-ticket"
     echo "removed: $DEST_SKILLS/small-ticket (retired — use /ticket; a one-off task is a one-ticket board)"
   fi
+
+  # tk-hub's contract validator and project review are gone (2026-11-25), and
+  # their briefs with them.
+  for old in validate-contracts project-manager; do
+    if [[ -d "$DEST_SKILLS/$old" ]]; then
+      rm -rf "${DEST_SKILLS:?}/$old"
+      echo "removed: $DEST_SKILLS/$old (retired with tk-hub's validator and project review)"
+    fi
+  done
 
   # The shell aliases (tkb, tkv, tkhelp, …) — code, so overwritten like the libraries.
   cp "$SRC/shell/ticket-aliases.sh" "$DEST_SKILLS/ticket-aliases.sh"
@@ -70,7 +79,7 @@ for DEST in "${DESTS[@]}"; do
     echo "warning: $MODELS_DEST differs from $MODELS_SRC — keeping the destination copy (hand-edited config is never overwritten)"
   fi
 
-  echo "installed: $DEST_SKILLS/{ticket,implement-tickets,sweep-tickets,validate-contracts,project-manager} and $DEST_AGENTS/ticket-*.md"
+  echo "installed: $DEST_SKILLS/{ticket,implement-tickets,sweep-tickets} and $DEST_AGENTS/ticket-*.md"
 done
 
 # Load the aliases from ~/.bashrc: one line, behind a marker, added once. It
