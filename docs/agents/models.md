@@ -22,6 +22,11 @@ placement is [ADR 0002](../adr/0002-model-tiers-and-agent-roster.md).
 | External research | `ticket-researcher`, one per question | `haiku` @ `medium` | no — `TICKET_RESEARCH_*` |
 | Acceptance | `ticket-criteria-checker`, one per criterion | `haiku` @ `low` | no — `TICKET_CHECK_*` |
 
+**On the short loop** (`loop.sh`, every box since 2026-11-24) the table is smaller: a ticket's one
+session runs on the ticket's model and effort (the Implementation row) and builds the ticket itself;
+only Review, Repo discovery and External research are defined for it, and only Review is required.
+Coordination, Testing and Acceptance are the old loop's ([short-loop.md](short-loop.md)).
+
 All of it lives in `config/models.env`, installed by `./install.sh` as `skills/ticket-models.env`,
 one file shared by the two launching skills. The shared `lib/ticket-launcher.sh` sources it and
 turns it into two things:

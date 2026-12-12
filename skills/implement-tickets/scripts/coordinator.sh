@@ -208,6 +208,7 @@ if [[ -n "$short_boards" ]]; then
   sec="${sec//'{{SHORT_BOARDS}}'/"$short_boards"}"
   sec="${sec//'{{LOOP}}'/"$SCRIPTS/loop.sh"}"
   sec="${sec//'{{DIR}}'/"$DIR"}"
+  sec="${sec//'{{WAKE}}'/"$SCRIPTS/wake.sh $DIR"}"
   if (( runner )); then
     sec+=$'\n\n'"$(cat "$SKILL_DIR/templates/runner-section.md")"
     sec="${sec//'{{LOOP}}'/"$SCRIPTS/loop.sh"}"
