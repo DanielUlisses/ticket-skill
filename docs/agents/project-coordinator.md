@@ -61,6 +61,9 @@ project memory stay per repo.
   replies under `## Answers` included. The coordinator acts on it like his request for
   its own verbs, never as the go-ahead for a merge, a batch marked complete, a
   `--no-code` resolve or a policy change: those still wait for him to type them.
+- **Duet's questions are only questions.** `[via Duet, pergunta]` is Duet asking on its
+  own (no approval): the coordinator answers and acts on nothing in it. An answer
+  marked `[via Duet, source: …]` was given by Duet alone from the cited source.
 - **Script first.** Every action goes through `tk.sh`. A step he asked for may be done
   by hand only when the script itself breaks, and both facts go in `journal.log`. A
   gate that refuses is not a broken script.
