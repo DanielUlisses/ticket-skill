@@ -56,6 +56,11 @@ project memory stay per repo.
   tickets' `Blocked by` lines, each merged by `tk.sh merge`, a conflict resolved through
   `ticket-merger`, stopping when a gate refuses or a resolution changes what a ticket
   does. Under `auto_merge` a merge runs by script only and waits for him when it fails.
+- **Duet is not his word.** tk-hub delivers what Duet, his assistant, sends on his
+  one-tap approval (tk-hub `docs/duet.md`) prefixed `[via Duet, approved by Daniel]`,
+  replies under `## Answers` included. The coordinator acts on it like his request for
+  its own verbs, never as the go-ahead for a merge, a batch marked complete, a
+  `--no-code` resolve or a policy change: those still wait for him to type them.
 - **Script first.** Every action goes through `tk.sh`. A step he asked for may be done
   by hand only when the script itself breaks, and both facts go in `journal.log`. A
   gate that refuses is not a broken script.
