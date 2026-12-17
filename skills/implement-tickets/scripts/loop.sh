@@ -1357,6 +1357,43 @@ tidy_finished() {
   jq . <<<"$left" >"$sd/leftovers.json.tmp" && mv "$sd/leftovers.json.tmp" "$sd/leftovers.json"
 }
 
+# The line to the remote's host, shared by every board and repo on the box
+# (2026-12-10: a day-long fibre outage, and the house DNS saw ~1M queries an
+# hour, dev.azure.com on top). A host that failed is left alone
+# TICKET_NET_BACKOFF_MIN_S (60), doubling to TICKET_NET_BACKOFF_MAX_S (900),
+# with jitter; watch then says PAUSED and asks nothing of git, the forge or the
+# runner's PR lookups, and the first pass that gets through clears it.
+# TICKET_NET_CHECK is the cheap lookup tried first (default `getent hosts`).
+net_file() {
+  local d="${XDG_STATE_HOME:-$HOME/.local/state}/ticket-skill/.net"
+  mkdir -p "$d"; echo "$d/${1//[^A-Za-z0-9._-]/_}.json"
+}
+remote_host() {
+  (( HAS_REMOTE )) || return 0
+  local u; u="$(git -C "$ROOT" remote get-url "$REMOTE" 2>/dev/null)" || return 0
+  [[ "$u" =~ dev\.azure\.com ]] && { echo dev.azure.com; return 0; }
+  [[ "$u" =~ ^(https?://|ssh://)?([^@/]*@)?([^/:]+) ]] && echo "${BASH_REMATCH[3]}"
+}
+# Succeeds, printing why, while <host> is paused.
+net_paused() {
+  local f; f="$(net_file "$1")"
+  [[ -f "$f" ]] || return 1
+  jq -re --argjson now "$(date +%s)" 'select(.until > $now)
+    | "\(.host) unreachable (\(.fails) tries, \(.error)); next try at \(.until | todate)"' "$f" 2>/dev/null
+}
+net_failed() {
+  local host="$1" err="$2" f fails=0 wait i
+  f="$(net_file "$host")"
+  [[ -f "$f" ]] && fails="$(jq -r '.fails // 0' "$f" 2>/dev/null || echo 0)"
+  fails=$(( fails + 1 )); wait="${TICKET_NET_BACKOFF_MIN_S:-60}"
+  for (( i = 1; i < fails; i++ )); do wait=$(( wait * 2 )); (( wait < ${TICKET_NET_BACKOFF_MAX_S:-900} )) || break; done
+  (( wait <= ${TICKET_NET_BACKOFF_MAX_S:-900} )) || wait="${TICKET_NET_BACKOFF_MAX_S:-900}"
+  wait=$(( wait / 2 + RANDOM % (wait / 2 + 1) ))
+  jq -n --arg h "$host" --argjson f "$fails" --argjson u "$(( $(date +%s) + wait ))" --arg e "${err:0:200}" \
+    '{host: $h, fails: $f, until: $u, error: $e}' >"$f.$$" && mv -f "$f.$$" "$f"
+}
+net_ok() { rm -f -- "$(net_file "$1")"; }
+
 cmd_watch() {
   local usage="usage: loop.sh watch <board> --inbox <dir>"
   local board="${1:?$usage}" inbox=""; shift
@@ -1366,7 +1403,20 @@ cmd_watch() {
   local sd; sd="$(board_state_dir)/loop/$BOARD_SLUG"; mkdir -p "$sd"
   exec 9>"$sd/watch.lock"
   flock -n 9 || { echo "BUSY another watch of $BOARD_ID is running"; return 0; }
+  local host="" why
+  [[ -n "$OFFLINE" ]] || host="$(remote_host)"
+  if [[ -n "$host" ]]; then
+    if why="$(net_paused "$host")"; then echo "PAUSED $BOARD_ID — $why"; return 0; fi
+    local -a check; read -ra check <<<"${TICKET_NET_CHECK:-getent hosts}"
+    if ! timeout 5 "${check[@]}" "$host" >/dev/null 2>&1; then
+      net_failed "$host" "can't resolve $host"
+      echo "PAUSED $BOARD_ID — can't resolve $host; $(net_paused "$host" || true)"; return 0
+    fi
+  fi
   derive_all 2>/dev/null
+  if [[ -n "$host" ]]; then
+    if (( FORGE_FAILED )); then net_failed "$host" "the forge lookup failed"; else net_ok "$host"; fi
+  fi
   if (( RUNNER_FAILED || FORGE_FAILED )); then
     echo "SKIPPED $BOARD_ID — the $( (( RUNNER_FAILED )) && echo runner || echo forge ) lookup failed; nothing recorded"
     return 3
