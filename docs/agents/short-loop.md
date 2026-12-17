@@ -99,6 +99,14 @@ notification cursor, not ticket state; deleting it only makes the next pass reco
 `watch` runs from the coordinator's watcher and, since 2026-11-28, from tk-slim on every pass
 (`coordinator-inbox.sh tick`), so events are written whether or not the session keeps its watcher.
 
+When the line is down, `watch` waits instead of asking (2026-12-10: a day-long fibre outage, and the house DNS saw
+about a million queries an hour, `dev.azure.com` on top). Before deriving, it looks up the remote's host once
+(`TICKET_NET_CHECK`, default `getent hosts`); a host that doesn't resolve, or whose forge lookup fails, is paused for
+every board and repo on the box (`~/.local/state/ticket-skill/.net/<host>.json`): 1 minute, doubling to 15
+(`TICKET_NET_BACKOFF_MIN_S`, `TICKET_NET_BACKOFF_MAX_S`), with jitter. While paused, `watch` prints
+`PAUSED <board> — <why>; next try at <time>`, exits 0 and asks nothing of git or the forge; the first pass that gets
+through clears the pause. devboxes' `devbox-run status --pr` and tk-slim's coordinator upkeep pause the same way.
+
 Threads talk to each other through it. Each thread's brief (`templates/thread-prompt.md`, *The other threads*)
 lists the board's other open tickets as it started, and a thread that depends on another appends
 `{"to": "<NN>|coordinator", "text": …}` to its own `messages.json` (beside its report; a shared copy with the agent
