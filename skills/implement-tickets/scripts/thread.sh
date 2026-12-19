@@ -124,6 +124,10 @@ cmd_start() {
   tpl="${tpl//'{{REPORT_CMD}}'/"$SCRIPTS/thread.sh $DIR report $id"}"
   local instructions; instructions="$(project_instructions_block "$DIR")"
   [[ -z "$instructions" ]] || tpl+=$'\n\n'"$instructions"
+  # The project's loop: how deep to grill, one ticket per repo, batches, spec
+  # first. For a thread that plans; any other ignores it.
+  local planning; planning="$("$SCRIPTS/loopcfg.sh" plan "$DIR" 2>/dev/null || true)"
+  [[ -z "$planning" ]] || tpl+=$'\n\n'"$planning"$'\n\nThese hold when this thread writes tickets; for any other ask, ignore them.'
   { printf '%s\n\n## The ask\n\n' "$tpl"; if [[ -n "$brief_text" ]]; then printf '%s\n' "$brief_text"; else cat "$brief"; echo; fi; } >"$folder/brief.md"
 
   local args=(claude --model "$model" --effort "$effort"

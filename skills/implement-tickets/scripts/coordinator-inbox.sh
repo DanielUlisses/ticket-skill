@@ -50,6 +50,12 @@
 # never handled it). inbox/done/ keeps a handled event TICKET_PCOORD_DONE_KEEP_H
 # hours (default 24) for a look back, then it is deleted.
 # docs/agents/project-coordinator.md, The inbox.
+#
+# The status line's heartbeat (status.sh heartbeat) runs here too, every
+# TICKET_PCOORD_HEARTBEAT_POLL_S seconds (default 300), in the watcher and in
+# tick: it writes a `heartbeat` event only when the status is old and the
+# project moved since, so a quiet project costs no turn. The status line,
+# docs/agents/project-coordinator.md.
 set -euo pipefail
 
 usage="usage: coordinator-inbox.sh wait|hook|tick <dir>"
@@ -63,10 +69,12 @@ POLL_S="${TICKET_PCOORD_POLL_S:-5}"
 WAIT_S="${TICKET_PCOORD_WAIT_S:-21600}"
 LOOP_POLL_S="${TICKET_PCOORD_LOOP_POLL_S:-120}"
 WAKE_POLL_S="${TICKET_PCOORD_WAKE_POLL_S:-30}"
+HEARTBEAT_POLL_S="${TICKET_PCOORD_HEARTBEAT_POLL_S:-300}"
 REANNOUNCE_S="${TICKET_PCOORD_REANNOUNCE_S:-900}"
 DONE_KEEP_H="${TICKET_PCOORD_DONE_KEEP_H:-24}"
 LOOP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/loop.sh"
 WAKE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/wake.sh"
+STATUS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/status.sh"
 
 # Is a watcher alive for this folder?
 watching() { local p; p="$(cat "$WATCHER" 2>/dev/null)" && [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; }
@@ -121,6 +129,17 @@ fire_wakes() {
   printf '%s wake.sh due failed: %s\n' "$(date -u +%FT%TZ)" "$(tail -n1 <<<"$out")" >>"$DIR/journal.log"
 }
 
+# The status line's heartbeat; a failure goes to journal.log at most once an
+# hour, never ends the watcher.
+heartbeat() {
+  local out stamp
+  out="$("$STATUS" "$DIR" heartbeat 2>&1)" && return 0
+  stamp="$INBOX/.heartbeat-failed"
+  [[ -f "$stamp" && -n "$(find "$stamp" -mmin -60 2>/dev/null)" ]] && return 0
+  touch "$stamp"
+  printf '%s status.sh heartbeat failed: %s\n' "$(date -u +%FT%TZ)" "$(tail -n1 <<<"$out")" >>"$DIR/journal.log"
+}
+
 # The events in the inbox not announced yet, or announced REANNOUNCE_S ago and
 # still not handled, one name per line. The ledger's lines are "<name>\t<epoch>"
 # (a bare name, from before 2026-11-28, reads as announced long ago).
@@ -165,7 +184,7 @@ inbox_pending() { find "$INBOX" -maxdepth 1 -type f -name '*.json' | wc -l; }
 # old, are deleted: nothing in the inbox is kept once it served its turn.
 tidy() {
   [[ -d "$INBOX/done" ]] && find "$INBOX/done" -maxdepth 1 -type f -name '*.json' -mmin "+$(( DONE_KEEP_H * 60 ))" -delete 2>/dev/null
-  find "$INBOX" -maxdepth 1 -type f \( -name '.watch-failed-*' -o -name '.wake-failed' -o -name '.announced.*' \) -mmin +120 -delete 2>/dev/null
+  find "$INBOX" -maxdepth 1 -type f \( -name '.watch-failed-*' -o -name '.wake-failed' -o -name '.heartbeat-failed' -o -name '.announced.*' \) -mmin +120 -delete 2>/dev/null
   return 0
 }
 
@@ -173,11 +192,12 @@ case "$mode" in
   wait)
     echo $$ >"$WATCHER"
     trap 'rm -f "$WATCHER"' EXIT
-    waited=0; next_watch=0; next_wake=0
+    waited=0; next_watch=0; next_wake=0; next_beat=0
     tidy
     while :; do
       if (( waited >= next_watch )); then due_now watch "$LOOP_POLL_S" && watch_boards; next_watch=$(( waited + LOOP_POLL_S )); fi
       if (( waited >= next_wake )); then due_now wake "$WAKE_POLL_S" && fire_wakes; next_wake=$(( waited + WAKE_POLL_S )); fi
+      if (( waited >= next_beat )); then due_now heartbeat "$HEARTBEAT_POLL_S" && heartbeat; next_beat=$(( waited + HEARTBEAT_POLL_S )); fi
       mapfile -t new < <(fresh)
       if (( ${#new[@]} )); then
         announce "${new[@]}"
@@ -209,6 +229,7 @@ case "$mode" in
     # runs it on every pass and tells the session of what waits itself.
     due_now watch "$LOOP_POLL_S" && watch_boards
     due_now wake "$WAKE_POLL_S" && fire_wakes
+    due_now heartbeat "$HEARTBEAT_POLL_S" && heartbeat
     tidy
     echo "TICKED $(fresh | wc -l) unannounced, $(inbox_pending) pending in $INBOX"
     ;;
