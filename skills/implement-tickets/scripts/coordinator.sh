@@ -29,11 +29,19 @@
 #                (and thread.sh's and loop.sh's briefs)
 #   memory-proposals.json  lines the session proposes for a repo's project
 #                memory (memory.sh), accepted or rejected in Project settings
+#   status.json  the session's status line (status.sh), which tk-hub shows on
+#                its Dashboard; rewritten after each event and on a heartbeat
+#   asks.json    what waits on the developer, as cards in the hub (ask.sh): a
+#                review, a go/no-go, a task, a question, a plan card
+#   loop.json    the project's loop, written by tk-hub's daemon from the loop
+#                screen (loopcfg.sh): the brief's "How this project runs", the
+#                short loop's rules and each ticket's brief
+#   peer-asks.json  questions put to other projects' coordinators (peer.sh)
 # Every start is a fresh conversation that reads state.md; --resume continues
 # the folder's last conversation instead (one cut short by a restart).
 # docs/agents/project-coordinator.md.
 #
-# Usage: coordinator.sh [--print|--json] [--resume] [--runner] <project> [<repo>...]
+# Usage: coordinator.sh [--print|--json] [--resume] [--runner] [--restart] <project> [<repo>...]
 #   <project>  a name for the folder: lowercase letters, digits, . _ -
 #   <repo>     a repo to add to the project: a path, or a name under
 #              $TICKET_WORK_DIR (default ~/work). Kept in the repos file, so
@@ -53,6 +61,15 @@
 #              .claude/settings.local.json, so the runner's own hooks stay), plus
 #              "session" and "resume_note". docs/agents/short-loop.md, The
 #              coordinator under the runner
+#   --restart  with --runner: restart a running session and keep its state (the
+#              hub's "Apply and restart the coordinator" after a loop change,
+#              or a new model). Drops a `restart` event in the inbox, waits up to
+#              TICKET_PCOORD_RESTART_WAIT_S (default 300) for the session to hand
+#              off (a new `handoff` line in journal.log), stops it, and starts
+#              it fresh from state.md with the new brief. A session that doesn't
+#              hand off in time is stopped and resumed instead (its conversation
+#              kept), with a note that the loop or settings changed. Not running:
+#              a fresh start
 #
 # Optional variables:
 #   TICKET_PCOORD_MODEL / TICKET_PCOORD_EFFORT  (default: sonnet / medium, from ticket-models.env)
@@ -80,16 +97,17 @@ done
 load_ticket_models
 require_valid_effort
 
-usage="usage: coordinator.sh [--print|--json] [--resume] [--runner] <project> [<repo>...]"
-print=0; resume=0; as_json=0; runner=0
+usage="usage: coordinator.sh [--print|--json] [--resume] [--runner] [--restart] <project> [<repo>...]"
+print=0; resume=0; as_json=0; runner=0; restart=0
 while [[ "${1:-}" == --* ]]; do
   case "$1" in
-    --print) print=1 ;; --resume) resume=1 ;; --json) as_json=1; print=1 ;; --runner) runner=1 ;;
+    --print) print=1 ;; --resume) resume=1 ;; --json) as_json=1; print=1 ;; --runner) runner=1 ;; --restart) restart=1 ;;
     *) die "unknown option $1 — $usage" ;;
   esac
   shift
 done
 PROJECT="${1:-}"; [[ -n "$PROJECT" ]] || die "$usage"; shift
+(( ! restart || (runner && ! print && ! resume) )) || die "--restart goes with --runner alone (not --print, --json or --resume)"
 [[ "$PROJECT" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || die "project name '$PROJECT' — lowercase letters, digits, . _ - (at most 64)"
 
 SCRIPTS="$SKILL_DIR/scripts"
@@ -197,6 +215,9 @@ tpl="${tpl//'{{MERGER}}'/"$SCRIPTS/merge-conflict.sh"}"
 tpl="${tpl//'{{INBOX}}'/"$SCRIPTS/coordinator-inbox.sh"}"
 tpl="${tpl//'{{THREAD}}'/"$SCRIPTS/thread.sh $DIR"}"
 tpl="${tpl//'{{WAKE}}'/"$SCRIPTS/wake.sh $DIR"}"
+tpl="${tpl//'{{STATUS}}'/"$SCRIPTS/status.sh $DIR"}"
+tpl="${tpl//'{{ASK}}'/"$SCRIPTS/ask.sh $DIR"}"
+tpl="${tpl//'{{PEER}}'/"$SCRIPTS/peer.sh $DIR"}"
 tpl="${tpl//'{{THREAD_MODEL}}'/"$THREAD_MODEL"}"
 tpl="${tpl//'{{THREAD_EFFORT}}'/"$THREAD_EFFORT"}"
 fill_prose '{{REPOS}}' "${repo_lines%$'\n'}"
@@ -209,6 +230,7 @@ if [[ -n "$short_boards" ]]; then
   sec="${sec//'{{LOOP}}'/"$SCRIPTS/loop.sh"}"
   sec="${sec//'{{DIR}}'/"$DIR"}"
   sec="${sec//'{{WAKE}}'/"$SCRIPTS/wake.sh $DIR"}"
+  sec="${sec//'{{ASK}}'/"$SCRIPTS/ask.sh $DIR"}"
   if (( runner )); then
     sec+=$'\n\n'"$(cat "$SKILL_DIR/templates/runner-section.md")"
     sec="${sec//'{{LOOP}}'/"$SCRIPTS/loop.sh"}"
@@ -228,6 +250,10 @@ if [[ -n "$offline_boards" ]]; then
   sec="${sec//'{{LOOP}}'/"$SCRIPTS/loop.sh"}"
   tpl+=$'\n\n'"$sec"
 fi
+# The project's loop (loop.json, from tk-hub's loop screen) after the
+# sections it overrides, before his instructions, which win over everything.
+loop_brief="$("$SCRIPTS/loopcfg.sh" brief "$DIR")" || loop_brief=""
+[[ -z "$loop_brief" ]] || tpl+=$'\n\n'"$loop_brief"
 instructions="$(project_instructions_block "$DIR")"
 [[ -z "$instructions" ]] || tpl+=$'\n\n'"$instructions"
 tpl="${tpl//'{{MEMORY}}'/"$SCRIPTS/memory.sh $DIR"}"
@@ -276,7 +302,7 @@ cmd=(claude "$first"
 for r in "${REPOS[@]}"; do cmd+=(--add-dir "$r"); done
 [[ -n "$SESSION_AGENTS_JSON" ]] && cmd+=(--agents "$SESSION_AGENTS_JSON")
 # Its own scripts run without a prompt each time; anything else asks.
-cmd+=(--allowedTools "Bash($SCRIPTS/loop.sh *)" "Bash($SCRIPTS/tk.sh *)" "Bash($LAUNCHER_PATH *)" "Bash($SCRIPTS/merge-conflict.sh *)" "Bash($SCRIPTS/pr-open.sh *)" "Bash($SCRIPTS/coordinator-inbox.sh *)" "Bash($SCRIPTS/thread.sh *)" "Bash($SCRIPTS/wake.sh *)" "Bash($SCRIPTS/memory.sh *)")
+cmd+=(--allowedTools "Bash($SCRIPTS/loop.sh *)" "Bash($SCRIPTS/tk.sh *)" "Bash($LAUNCHER_PATH *)" "Bash($SCRIPTS/merge-conflict.sh *)" "Bash($SCRIPTS/pr-open.sh *)" "Bash($SCRIPTS/coordinator-inbox.sh *)" "Bash($SCRIPTS/thread.sh *)" "Bash($SCRIPTS/wake.sh *)" "Bash($SCRIPTS/memory.sh *)" "Bash($SCRIPTS/status.sh *)" "Bash($SCRIPTS/ask.sh *)" "Bash($SCRIPTS/peer.sh *)" "Bash($SCRIPTS/loopcfg.sh *)")
 
 log "project coordinator $PROJECT on $PCOORD_MODEL @ $PCOORD_EFFORT, threads on $THREAD_MODEL @ $THREAD_EFFORT — ${#REPOS[@]} repo(s), folder $DIR — subagents: $SESSION_AGENTS_STATUS${short_boards:+ — short loop: $short_boards}${offline_boards:+ — offline, read only: $offline_boards} — MCP: ${mcp_names:-none}"
 if (( as_json )); then
@@ -289,7 +315,39 @@ if (( runner )); then
   # answers the folder-trust dialog of a new folder (--trust).
   rcmd=("$RUNNER" start "$SESSION" --dir "$DIR" --prompt "$first" --trust -- claude "${cmd[@]:2}")
   if (( print )); then printf '%q ' "${rcmd[@]}"; echo; exit 0; fi
-  if "$RUNNER" status "$SESSION" 2>/dev/null | jq -e '.sessions[0].alive == true' >/dev/null 2>&1; then
+  alive=0
+  "$RUNNER" status "$SESSION" 2>/dev/null | jq -e '.sessions[0].alive == true' >/dev/null 2>&1 && alive=1
+  if (( restart && alive )); then
+    # Ask the session to hand off, wait for its handoff line, then a fresh start
+    # from state.md with the brief just written. No handoff in time: stop it and
+    # resume its conversation instead, so nothing it held is lost.
+    before="$(grep -c 'handoff' "$DIR/journal.log" 2>/dev/null || true)"; before="${before:-0}"
+    mkdir -p "$DIR/inbox"
+    ev="$DIR/inbox/$(date -u +%Y%m%dT%H%M%S)-restart.json"
+    jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      '{at: $at, kind: "restart", board: "", nn: null, repo: "", text: "The hub restarts you with new settings or a new loop: hand off now (state.md, then a handoff line in journal.log), then stop."}' >"$ev.tmp"
+    mv "$ev.tmp" "$ev"
+    waited=0; handed=0
+    while (( waited < ${TICKET_PCOORD_RESTART_WAIT_S:-300} )); do
+      now_count="$(grep -c 'handoff' "$DIR/journal.log" 2>/dev/null || true)"
+      if (( ${now_count:-0} > before )); then handed=1; break; fi
+      sleep 5; waited=$(( waited + 5 ))
+    done
+    "$RUNNER" stop "$SESSION" >/dev/null 2>&1 || true
+    if (( handed )); then
+      mv "$ev" "$DIR/inbox/done/" 2>/dev/null || true
+      "$RUNNER" start "$SESSION" --dir "$DIR" --prompt "$first" --trust -- claude "${cmd[@]:2}" >/dev/null
+      log "project coordinator $PROJECT restarted after its handoff"
+      echo "RESTARTED $SESSION fresh from state.md"
+    else
+      rm -f "$ev"
+      "$RUNNER" resume "$SESSION" --note "$resume_note Your settings or this project's loop changed: read the section 'How this project runs' in your brief again (loopcfg.sh show $DIR)." >/dev/null
+      log "project coordinator $PROJECT didn't hand off in ${TICKET_PCOORD_RESTART_WAIT_S:-300}s: stopped and resumed"
+      echo "RESUMED $SESSION (no handoff in time; conversation kept)"
+    fi
+    exit 0
+  fi
+  if (( alive )); then
     echo "RUNNING $SESSION is already running — devbox-run attach $SESSION to watch it, devbox-run stop $SESSION to end it"
     exit 0
   fi

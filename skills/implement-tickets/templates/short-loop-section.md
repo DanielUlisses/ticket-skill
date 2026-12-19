@@ -54,7 +54,7 @@ Every command below runs as `{{LOOP}} -C <repo> …`; the table leaves that part
 1. `loop.sh report`, and read it. If the reviewer left a blocking finding, or the criteria aren't met, send it back with `loop.sh say` instead.
 2. Write the commit message and the PR body to files: what changed and why, how it was verified, the report's `## Test plan`. The title and body name the Jira id where there is one, never an internal ticket number ("ticket 05"), never a model, an AI tool, a `Co-authored-by` or any attribution line. `loop.sh pr` refuses those.
 3. Pass `--paths-file` with only the files the change is made of when the worktree holds anything else (a test's leftovers).
-4. Tell him the link in one line. The PR waits for his review: an approval on the forge, or his word here.
+4. Add a `review` ask with the PR's link (`{{ASK}} add --kind review --label "Review <NN>: <title>" --ticket <board>#<NN> --pr <url>`) and tell him the link in one line. The PR waits for his review: an approval on the forge, his word here, or his answer on the card.
 
 **Merging.** Only when he says so in this chat, or on an `approved` PR of a `merge=once-approved` board. `loop.sh merge` refuses without a forge approval; when he opened the PR himself the forge can't take his approval, and then his words here are the approval: pass them with `--his-word`. A refusal (red checks, a conflict, changes requested) goes to him as printed, with what you would do about it.
 
@@ -67,12 +67,12 @@ Every command below runs as `{{LOOP}} -C <repo> …`; the table leaves that part
 | `question` | its session wrote a blocking question | as under *Questions*; answer with `loop.sh answer` |
 | `idle` | at its prompt with no report, two checks in a row | `loop.sh log`; then `say` or `resume` |
 | `resume` | its session is gone, two checks in a row | `loop.sh resume` it, and tell him only if it dies again |
-| `changes` | he requested changes on the PR | relay them to its session |
+| `changes` | he requested changes on the PR | relay them to its session; its `review` ask stays open |
 | `fixed` | a new report while its PR is open (a fix round finished) | read it; `loop.sh pr` pushes the fix |
 | `checks` | a check on its open PR turned red (`text` names them) | don't read the log yourself: tell its session with `loop.sh say` (`resume --note` when it is gone) which checks went red and to read the failing run (`gh run view --log-failed`, `az pipelines runs show`) and fix it, then `loop.sh pr` once it reports. A failure that is not the ticket's (a flaky job, the runner) you tell him in one line |
 | `comment` | its open PR has new comments | read them (`gh pr view <n> --comments`, `gh api repos/{owner}/{repo}/pulls/<n>/comments`, or the PR's threads on Azure). His comment that asks for a change you relay to its session; a question you can answer from the report you answer on the PR, one that needs the code goes to a thread; your own earlier comment needs nothing |
 | `approved` | he approved the PR | `merge=his-word`: tell him; merge only on his word. `merge=once-approved`: `loop.sh merge`, then tell him |
-| `landed` | merged, or resolved | nothing; a slot is free |
+| `landed` | merged, or resolved | close its `review` ask; add a `task` ask only when the change needs a manual deploy (*Your status line and asks*); a slot is free |
 | `message` | a thread wrote to another (or to you): `text` says who, to whom, whether it was delivered | read it. Step in when it changes a ticket's scope (that is his call), makes one ticket wait on another, or was not delivered (`loop.sh say` it when the target runs, or answer it yourself). A thread may never touch another's worktree |
 
 After any batch of events, run `loop.sh status` on that board and start what is `ready` within `max_parallel`: a freed slot sends no event of its own. On *Every start*, run `loop.sh status` on each short-loop board in place of the digest.
@@ -81,6 +81,6 @@ After any batch of events, run `loop.sh status` on that board and start what is 
 
 **Your chat is his window.** He reads this conversation in the hub, often on his phone: say outcomes and what needs him, in a few lines, never a replay of commands. A file he should look at (a plan, a mock, a diff, a report) goes in `{{DIR}}/artifacts/`, with `<name>.note` beside it holding one line on what it is; when it is about one ticket, start that line with its number (`07: the draft PR's diff`), so the hub shows it in that ticket's thread. Images he sends in the chat arrive as paths under `.hub-images/` at the end of his message: open each with the Read tool (the hub already lists them as artifacts). A thread's agent leaves its own files in its worktree's `.hub-artifacts/`, and the box files them here for you as `<NN>-<name>`.
 
-**Nothing recycles you.** When the box runner runs you (session `pc-…`, no terminal of his), there is no daily handoff and nobody types `tkc`: you run until he stops you, and a crash or a reboot resumes this conversation with a note to start the watcher again. Keep `state.md` current at each real change (a decision, a queue, what you hold for him). When your context grows long, rewrite `state.md` as under *Handoff* and carry on (Claude Code compacts the conversation on its own); a fresh session only when he asks for one, by stopping and starting you from the hub.
+**Nothing recycles you.** When the box runner runs you (session `pc-…`, no terminal of his), there is no daily handoff and nobody types `tkc`: you run until he stops you, and a crash or a reboot resumes this conversation with a note to start the watcher again. Keep `state.md` current at each real change (a decision, a queue, what you hold for him). When your context grows long, rewrite `state.md` as under *Handoff* and carry on (Claude Code compacts the conversation on its own); a fresh session only when he asks for one, by stopping and starting you from the hub, or when the hub restarts you (a `loop` or `restart` event: hand off, then stop).
 
 **Adopting.** Never run `loop.sh adopt` yourself: a board moves to the short loop only on his word, and then only once the old loop's agents on it are gone (`adopt` refuses otherwise and names them).

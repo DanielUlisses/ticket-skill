@@ -39,6 +39,10 @@ tkc <project> [<repo>...]      # coordinator.sh; --print shows the command, --re
 | `instructions.md` | the developer's instructions for the project, written by tk-hub's daemon from Project settings (see *Instructions and memory*) |
 | `work_item` | the project's Jira Work item (`ITHP-4131`), written by tk-hub's daemon (`set_work_item`) from the project's Jira field, else its name; the brief has the coordinator name every board it writes after it (`ithp-4131`, one per repo, each ticket's Parent that key), so the hub files the board under the project and day close counts its tickets |
 | `memory-proposals.json` | the lines the session proposed for a repo's project memory (`scripts/memory.sh`), each `open`, `accepted` or `rejected` |
+| `status.json` | the session's status line, `{"text", "at"}`, written only by `scripts/status.sh` (see *What the hub reads*) |
+| `asks.json` | what waits on the developer, a list of asks, written only by `scripts/ask.sh` |
+| `loop.json` | the project's loop, written by tk-hub's daemon from the loop screen; read by `scripts/loopcfg.sh` |
+| `peer-asks.json` | the questions the session put to other coordinators on the box (`scripts/peer.sh`) |
 
 The answers ledger (`<repo>/.scratch/answers.md`, [questions.md](questions.md)) and
 project memory stay per repo.
@@ -202,6 +206,72 @@ prompt and claude's arguments. tk-hub's daemon starts the session from that as a
 agent (`start_grill` mode `coordinator`, a workspace labelled `pc <project>`), so the
 hub and `tkc` start the same session from the same script. The hub names a project
 `p<id>`.
+
+## What the hub reads: status, asks, loop (2026-12-19)
+
+The routines UI (tk-hub's Dashboard and Chats) shows each project from three files in
+the coordinator's folder. The daemon carries them unchanged as
+`health.grills[].status`, `.asks` and `.loop`; the hub stores none of them, so the
+coordinator stays the one source of truth and nothing in the hub goes stale.
+
+- **`status.json`**: `{"text": "03 is ready for your review. 04 is testing.", "at": "<iso>"}`.
+  `status.sh <dir> set <text>` (at most 280 characters, one line, no secrets) after
+  every turn that changed something; the same text leaves the file untouched, so `at`
+  is when the project last moved. `show [--json]` reads it.
+- **The heartbeat.** The inbox watcher and the daemon's `tick` run
+  `status.sh <dir> heartbeat` every `TICKET_PCOORD_HEARTBEAT_POLL_S` (300 s). It drops
+  one `heartbeat` event when the status is older than `TICKET_STATUS_HEARTBEAT_S`
+  (3600 s) and something happened since (journal.log, or a short-loop board's ticket
+  file, is newer), or when there is no status yet. A quiet project gets no event and
+  costs no turn; one heartbeat waits at a time.
+- **`asks.json`**: a list of `{"id": "a<N>", "kind": "review|decide|task|question|plan",
+  "label", "ticket"?: "<board>#<NN>", "pr"?, "options"?, "body"?, "created", "done"?,
+  "answer"?, "by"?}`. `ask.sh <dir> add` (an open ask of the same kind, ticket and
+  label is never added twice: `EXISTS <id>`), `list [--json] [--all]`,
+  `done <id>... [--answer <t>]` (he answered in the chat, or it no longer needs him),
+  `rm <id>...`. **`answer <id> <text>`** is the daemon's, for an answer he gave on a
+  card in the hub: it closes the ask (`by: hub`) and drops an `answer` event
+  (`ask`, `ask_kind`, `label`, `options`, `pr`, `text`) that the brief treats as his
+  word for exactly what the ask named. A second answer to a closed ask exits 3
+  (`ALREADY`). Closed asks are dropped after `TICKET_ASK_KEEP_H` (48) hours; at most
+  40 open.
+- **A deploy task, not a deploy step.** There is no per-ticket deploy step any more: the
+  coordinator adds a `task` ask ("Deploy <what> to <where>", the steps in its body)
+  only when a change needs a manual deploy.
+- **A plan card** for a simple request: a `plan` ask whose body is one line per ticket
+  (`<repo>: <what>`), options Go and Change. On Go a thread writes the tickets with the
+  card as its outline and no interview, then the board is adopted and started.
+- **`loop.json`**: `{"preset": "short|full|single|spec|custom", "stages": [{"id", "on",
+  "who", "options"}]}`, stages `grill`, `tickets`, `build`, `test`, `review`, `pr`,
+  `merge`, `batch`. `loopcfg.sh` holds the presets (`preset <name>`), checks a file
+  (`validate`), resolves a folder's loop over its preset (`show <dir> [--json]`; a
+  stage or option left out takes the preset's value) and renders it for each reader:
+  `brief` (the coordinator's *How this project runs*, after the sections it overrides
+  and before the project instructions), `plan` (appended to every thread's brief by
+  `thread.sh`: grill depth and question cap, one ticket per repo, batches, spec first),
+  `build` (folded into each ticket's brief by `loop.sh start`: scouts, fix rounds, test
+  plan, review passes) and `policy` (what `loop.sh` takes over the policy layers:
+  `max_parallel` from build, `require_human_before_pr` from pr, `auto_merge` when merge
+  is `by: coordinator`). No `loop.json`: nothing changes. A broken one is ignored with a
+  warning, never half-read.
+- **Restart that keeps state.** After writing `loop.json` (or a new model) the daemon
+  runs `coordinator.sh --runner --restart <project>`: it rewrites the brief, drops a
+  `restart` event, waits up to `TICKET_PCOORD_RESTART_WAIT_S` (300 s) for the session
+  to hand off (a new `handoff` line in journal.log), stops it and starts it fresh from
+  `state.md`. A session that doesn't hand off in time is stopped and resumed instead,
+  its conversation kept, with a note to read the new loop. A `loop` event (the daemon
+  may drop one on its own) is handled the same way: hand off, then stop.
+
+## Ask another coordinator first
+
+`peer.sh <dir> list` shows the other coordinators on the box (folder, Work item, repos,
+status line). `ask <peer> <question>` drops a `peer` event in that coordinator's inbox
+and keeps the question in `peer-asks.json`; the peer answers from what it has with
+`reply <id> <answer>`, which drops a `peer_answer` event back. `asked` lists the
+questions still without an answer. Only facts travel this way, each with its source:
+a go/no-go, a scope call or a secret still goes to the developer, and a peer's words
+are never his. Both folders must be on the same box; across boxes the question goes
+to him as before.
 
 ## Not yet
 

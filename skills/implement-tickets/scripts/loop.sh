@@ -129,17 +129,27 @@ loop_init() {
 # default is a draft PR as soon as a ticket is built (it waits on his review
 # either way), which tk.sh's default of true would turn off for every board.
 # In a subshell, so FORGE and TICKET_FORGE stay loop_init's.
+# The project's loop (loop.json in its coordinator's folder, set on tk-hub's
+# loop screen) wins over every policy layer for what it sets: max_parallel
+# (build), require_human_before_pr (pr) and auto_merge (merge by the
+# coordinator). loopcfg.sh policy; docs/agents/project-coordinator.md, The
+# project's loop.
 LOOP_POLICY_DEFAULT='{"max_parallel":4,"auto_merge":false,"skills":[],"mcp":[],"require_human_before_pr":false,"usage_gate_pct":90}'
+loop_overlay() {
+  local pdir=""; [[ -z "${ROOT:-}" ]] || pdir="$(project_dir_of "$ROOT")"
+  if [[ -n "$pdir" ]]; then "$SKILL_DIR/scripts/loopcfg.sh" policy "$pdir" 2>/dev/null || echo '{}'; else echo '{}'; fi
+}
 loop_policy() {
+  local overlay; overlay="$(loop_overlay)"; [[ -n "$overlay" ]] || overlay='{}'
   ( policy_resolve - >/dev/null 2>&1 || exit 1
-    jq -c --argjson layers "$POLICY_LAYERS" '{
+    jq -c --argjson layers "$POLICY_LAYERS" --argjson loop "$overlay" '{
         max_parallel: (if (.max_parallel | type) == "number" and .max_parallel >= 1 then .max_parallel else 4 end),
         auto_merge: (.auto_merge == true),
         skills: (if (.skills | type) == "array" then .skills else [] end),
         mcp: (if (.mcp | type) == "array" then .mcp else [] end),
         usage_gate_pct: (if (.usage_gate_pct | type) == "number" then .usage_gate_pct else 90 end),
-        require_human_before_pr: ($layers.require_human_before_pr == true)}' <<<"$POLICY_JSON"
-  ) 2>/dev/null || echo "$LOOP_POLICY_DEFAULT"
+        require_human_before_pr: ($layers.require_human_before_pr == true)} + $loop' <<<"$POLICY_JSON"
+  ) 2>/dev/null || jq -c --argjson loop "$overlay" '. + $loop' <<<"$LOOP_POLICY_DEFAULT"
 }
 
 # Where a ticket's own files live: brief, report, questions. Outside the repo
@@ -669,7 +679,14 @@ render_brief() {
   tpl="${tpl//'{{TEST_MODEL}}'/"$TEST_MODEL"}"
   tpl="${tpl//'{{CHECK_MODEL}}'/"$CHECK_MODEL"}"
   local pdir; pdir="$(project_dir_of "$ROOT")"
-  fill_prose '{{PROJECT_INSTRUCTIONS}}' "$([[ -z "$pdir" ]] || project_instructions_block "$pdir")"
+  local pblock="" lblock=""
+  if [[ -n "$pdir" ]]; then
+    pblock="$(project_instructions_block "$pdir")"
+    # The project's loop: scouts, fix rounds, test plan, review passes.
+    lblock="$("$SKILL_DIR/scripts/loopcfg.sh" build "$pdir" 2>/dev/null || true)"
+    [[ -z "$lblock" ]] || pblock="${pblock:+$pblock$'\n\n'}$lblock"
+  fi
+  fill_prose '{{PROJECT_INSTRUCTIONS}}' "$pblock"
   fill_prose '{{PROJECT_MEMORY}}' "${MEMORY_BLOCK:-}"
   fill_prose '{{ANSWERS_LEDGER}}' "$(answers_ledger_block "$BOARD_ID" "$(jq -r .nn <<<"$t")")"
   fill_prose '{{TICKET}}' "$(cat "$file")"
